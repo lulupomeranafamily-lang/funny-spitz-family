@@ -145,7 +145,7 @@ export async function getAuthenticatedClient(language = "pt-BR") {
         "Aguardando confirmação em http://localhost:48888/oauth2callback ..."
       );
       try {
-        spawn("cmd", ["/c", "start", "", authUrl], {
+        spawn("rundll32", ["url.dll,FileProtocolHandler", authUrl], {
           detached: true,
           stdio: "ignore"
         }).unref();

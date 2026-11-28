@@ -144,33 +144,10 @@ Retorne APENAS um JSON válido seguindo exatamente este schema:
   throw new Error(`Erro na Gemini/Vertex API: ${lastErr}`);
 }
 
-const PHOTOREAL_SCENE_BANK_9X16 = {
-  NARRADOR: ["assets/photoreal_scenes/9x16/house_exterior.jpg"],
-  RAVEN: [
-    "assets/photoreal_scenes/9x16/raven_kitchen.jpg",
-    "assets/photoreal_scenes/9x16/raven_christmas.jpg"
-  ],
-  VLAD: [
-    "assets/photoreal_scenes/9x16/vlad_livingroom.jpg",
-    "assets/photoreal_scenes/9x16/vlad_christmas.jpg"
-  ],
-  LUNA: [
-    "assets/photoreal_scenes/9x16/luna_livingroom.jpg",
-    "assets/photoreal_scenes/9x16/luna_christmas.jpg"
-  ],
-  THEO: [
-    "assets/photoreal_scenes/9x16/theo_livingroom.jpg",
-    "assets/photoreal_scenes/9x16/theo_christmas.jpg"
-  ],
-  JONNY: [
-    "assets/photoreal_scenes/9x16/jonny_livingroom.jpg",
-    "assets/photoreal_scenes/9x16/jonny_christmas.jpg"
-  ],
-  FAMILIA: ["assets/photoreal_scenes/9x16/family_vertical.jpg"]
-};
+import { PHOTOREAL_BANK_9X16 } from "./photoreal-scene-bank.js";
 
 function assignPhotorealScene9x16({ character, charUsageCount, episodeNumber, outPath }) {
-  const pool = PHOTOREAL_SCENE_BANK_9X16[character] || PHOTOREAL_SCENE_BANK_9X16.FAMILIA;
+  const pool = PHOTOREAL_BANK_9X16[character] || PHOTOREAL_BANK_9X16.FAMILIA;
   const pickIdx = (episodeNumber + charUsageCount) % pool.length;
   const chosenAbs = path.resolve(pool[pickIdx]);
   if (fs.existsSync(chosenAbs)) {

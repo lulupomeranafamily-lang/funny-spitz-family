@@ -263,30 +263,39 @@ function buildFallbackChristmasScript({ christmasDayNumber, cycleDate, suggested
 }
 
 const CHRISTMAS_SCENE_BANK = {
-  NARRADOR: ["assets/christmas_scenes/00_house_christmas_exterior.jpg"],
+  NARRADOR: ["assets/photoreal_scenes/9x16/house_exterior.jpg"],
   RAVEN: [
-    "assets/christmas_scenes/raven_kitchen_gingerbread.jpg",
-    "assets/christmas_scenes/raven_dining_table_christmas.jpg"
+    "assets/photoreal_scenes/9x16/raven_christmas.jpg",
+    "assets/photoreal_scenes/9x16/raven_dining_room.jpg",
+    "assets/photoreal_scenes/9x16/raven_kitchen_island.jpg",
+    "assets/photoreal_scenes/9x16/raven_kitchen.jpg"
   ],
   VLAD: [
-    "assets/christmas_scenes/vlad_christmas_portrait.jpg",
-    "assets/christmas_scenes/vlad_living_room_tree.jpg",
-    "assets/christmas_scenes/vlad_santa_armchair.jpg",
-    "assets/christmas_scenes/vlad_christmas_closeup.jpg"
+    "assets/photoreal_scenes/9x16/vlad_christmas.jpg",
+    "assets/photoreal_scenes/9x16/vlad_porch_garden.jpg",
+    "assets/photoreal_scenes/9x16/vlad_kitchen.jpg",
+    "assets/photoreal_scenes/9x16/vlad_livingroom.jpg",
+    "assets/photoreal_scenes/9x16/vlad_kitchen_popcorn.jpg"
   ],
   LUNA: [
-    "assets/christmas_scenes/luna_hallway_wreath.jpg",
-    "assets/christmas_scenes/luna_christmas_tree_star.jpg"
+    "assets/photoreal_scenes/9x16/luna_staircase_hallway.jpg",
+    "assets/photoreal_scenes/9x16/luna_christmas.jpg",
+    "assets/photoreal_scenes/9x16/luna_bedroom_vanity.jpg",
+    "assets/photoreal_scenes/9x16/luna_livingroom.jpg"
   ],
   THEO: [
-    "assets/christmas_scenes/theo_attic_boxes.jpg",
-    "assets/christmas_scenes/theo_window_village.jpg"
+    "assets/photoreal_scenes/9x16/theo_attic_beams.jpg",
+    "assets/photoreal_scenes/9x16/theo_study_laboratory.jpg",
+    "assets/photoreal_scenes/9x16/theo_christmas.jpg",
+    "assets/photoreal_scenes/9x16/theo_livingroom.jpg"
   ],
   JONNY: [
-    "assets/christmas_scenes/jonny_fireplace_stockings.jpg",
-    "assets/christmas_scenes/jonny_gift_wrapping_room.jpg"
+    "assets/photoreal_scenes/9x16/jonny_fireplace_hearth.jpg",
+    "assets/photoreal_scenes/9x16/jonny_playroom_rugs.jpg",
+    "assets/photoreal_scenes/9x16/jonny_christmas.jpg",
+    "assets/photoreal_scenes/9x16/jonny_livingroom.jpg"
   ],
-  FAMILIA: ["assets/christmas_scenes/99_family_christmas_finale.jpg"]
+  FAMILIA: ["assets/photoreal_scenes/9x16/family_vertical.jpg"]
 };
 
 function assignVariedChristmasScene({ character, charUsageCount, episodeNumber, outPath }) {

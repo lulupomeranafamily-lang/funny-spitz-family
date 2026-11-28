@@ -492,6 +492,131 @@ export function applyLocalizedSmoothMouthRGBA(srcBuf, W, H, mouthRigs, envState,
 }
 
 /**
+ * Generates deterministic floating warm bokeh particles for a given sceneIndex
+ * so the room air feels alive with depth-of-field light motes at 30fps.
+ */
+function buildSceneBokehParticles(sceneIndex = 0, count = 14) {
+  const particles = [];
+  for (let i = 0; i < count; i++) {
+    const seed = (sceneIndex + 1) * 131 + i * 97;
+    // Place particles mostly in the left/right/upper ambient room space (avoiding center face)
+    const side = i % 3;
+    const baseX = side === 0
+      ? 0.05 + ((seed * 17) % 24) / 100
+      : side === 1
+      ? 0.71 + ((seed * 23) % 24) / 100
+      : 0.12 + ((seed * 31) % 76) / 100;
+    const baseY = side === 2
+      ? 0.06 + ((seed * 19) % 22) / 100
+      : 0.10 + ((seed * 29) % 78) / 100;
+    particles.push({
+      x0: baseX,
+      y0: baseY,
+      radiusNorm: 0.008 + ((seed * 13) % 14) / 1000,
+      speedY: 0.018 + ((seed * 7) % 20) / 1000,
+      ampX: 0.010 + ((seed * 11) % 15) / 1000,
+      freq: 0.9 + ((seed * 5) % 12) / 10,
+      phase: (seed % 628) / 100,
+      alpha: 0.14 + ((seed * 3) % 16) / 100
+    });
+  }
+  return particles;
+}
+
+/**
+ * Animates living background details on every frame:
+ * 1. Flickering fireplace flames (gentle upward flame dance + warm orange firelight pulse)
+ * 2. Twinkling fairy lights, Christmas tree ornaments, and golden lamps
+ * 3. Soft floating depth-of-field warm bokeh dust motes drifting through the room air
+ * 4. Smooth sub-pixel 30fps cinematic camera slider/dolly motion across the scene
+ */
+export function applyLivingBackgroundAndCameraRGBA(buf, W, H, tSec, sceneIndex = 0, faceCx = 0.50, faceCy = 0.48, particles = []) {
+  // Step 1: Twinkling warm lights & flickering fireplace flames in background (outside central face)
+  const faceRx = W >= H ? 0.16 : 0.24;
+  const faceRy = W >= H ? 0.24 : 0.18;
+  const step = 1;
+
+  for (let y = 2; y < H - 2; y += step) {
+    const ny = y / H;
+    const dyF = (ny - faceCy) / faceRy;
+    const dyF2 = dyF * dyF;
+    const rowOff = y * W * 4;
+
+    for (let x = 2; x < W - 2; x += step) {
+      const nx = x / W;
+      const dxF = (nx - faceCx) / faceRx;
+      if (dxF * dxF + dyF2 < 1.0) continue; // Keep dog's face untouched by background light flicker
+
+      const i = rowOff + x * 4;
+      const r = buf[i];
+      if (r < 175) continue;
+      const g = buf[i + 1];
+      const b = buf[i + 2];
+
+      // Warm golden light / fairy light / fireplace flame signature
+      if (r > 180 && g > 95 && r > b + 40) {
+        const wave =
+          Math.sin(tSec * 5.2 + x * 0.045 + y * 0.038) *
+          Math.cos(tSec * 3.4 - x * 0.032 + y * 0.041);
+
+        // Fireplace flame zone (intense orange-red firelight: r > 205, g in 95..195, b < 95)
+        if (r > 205 && g < 195 && b < 95 && ny > 0.30 && ny < 0.78) {
+          const flameShiftY = Math.round(Math.sin(tSec * 10.5 + x * 0.22 + y * 0.12) * 1.8);
+          const sy = Math.max(0, Math.min(H - 1, y + flameShiftY));
+          const si = (sy * W + x) * 4;
+          const boost = 1.0 + wave * 0.18;
+          buf[i] = Math.min(255, Math.round(buf[si] * boost));
+          buf[i + 1] = Math.min(255, Math.round(buf[si + 1] * (1.0 + wave * 0.22)));
+          buf[i + 2] = Math.min(255, Math.round(buf[si + 2] * boost));
+        } else {
+          // Golden fairy light / bokeh / lamp twinkle
+          const twinkle = 1.0 + wave * 0.14;
+          buf[i] = Math.min(255, Math.round(r * twinkle));
+          buf[i + 1] = Math.min(255, Math.round(g * twinkle));
+          buf[i + 2] = Math.min(255, Math.round(b * (1.0 + wave * 0.08)));
+        }
+      }
+    }
+  }
+
+  // Step 2: Soft floating golden bokeh light motes drifting through the room air
+  const minDim = Math.min(W, H);
+  for (const p of particles) {
+    const px = ((p.x0 + p.ampX * Math.sin(tSec * p.freq + p.phase) + 1.0) % 1.0) * W;
+    const py = ((p.y0 - p.speedY * tSec + 10.0) % 1.0) * H;
+    const dxFace = (px / W - faceCx) / (faceRx * 1.15);
+    const dyFace = (py / H - faceCy) / (faceRy * 1.15);
+    if (dxFace * dxFace + dyFace * dyFace < 1.0) continue;
+
+    const rad = Math.max(4, p.radiusNorm * minDim);
+    const pulse = 0.75 + 0.25 * Math.sin(tSec * 3.2 + p.phase);
+    const effAlpha = p.alpha * pulse;
+
+    const x0 = Math.max(0, Math.floor(px - rad));
+    const x1 = Math.min(W - 1, Math.ceil(px + rad));
+    const y0 = Math.max(0, Math.floor(py - rad));
+    const y1 = Math.min(H - 1, Math.ceil(py + rad));
+
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y - py) / rad;
+      const dy2 = dy * dy;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x - px) / rad;
+        const r2 = dx * dx + dy2;
+        if (r2 >= 1.0) continue;
+        const w = (1.0 - r2) * (1.0 - r2) * effAlpha;
+        const idx = (y * W + x) * 4;
+        buf[idx] = Math.min(255, Math.round(buf[idx] + (255 - buf[idx]) * w));
+        buf[idx + 1] = Math.min(255, Math.round(buf[idx + 1] + (228 - buf[idx + 1]) * w * 0.92));
+        buf[idx + 2] = Math.min(255, Math.round(buf[idx + 2] + (165 - buf[idx + 2]) * w * 0.75));
+      }
+    }
+  }
+
+  return buf;
+}
+
+/**
  * Generates a natural eye-blink amount [0..1] at frame f (blinks smoothly every ~2.7 seconds).
  */
 function computeNaturalBlinkAtFrame(f, fps = 30, sceneIndex = 0) {
@@ -625,6 +750,45 @@ export async function renderLipSyncSceneClip({
     .toBuffer();
 
   const rigs = detectMouthInSceneRGBA(baseFrame, renderW, renderH, character);
+  const particles = buildSceneBokehParticles(sceneIndex, 14);
+  const primaryFaceCx = rigs[0]?.cx ?? 0.50;
+  const primaryFaceCy = rigs[0]?.cy ?? 0.48;
+
+  // Varied smooth 30fps cinematic camera slider/dolly motion per scene so backgrounds are never static!
+  const camMode = sceneIndex % 6;
+  const overscanW = Math.round(width * 1.07);
+  const overscanH = Math.round(height * 1.07);
+  const maxPanX = overscanW - width;
+  const maxPanY = overscanH - height;
+  const dur = Math.max(1.0, durationSec);
+  let cropExprX = `(${maxPanX}/2)`;
+  let cropExprY = `(${maxPanY}/2)`;
+  if (camMode === 0) {
+    // Smooth slider left -> right + gentle vertical drift
+    cropExprX = `(${maxPanX})*(t/${dur.toFixed(2)})`;
+    cropExprY = `(${maxPanY}*0.35)*(t/${dur.toFixed(2)})`;
+  } else if (camMode === 1) {
+    // Smooth slider right -> left
+    cropExprX = `(${maxPanX})*(1-t/${dur.toFixed(2)})`;
+    cropExprY = `(${maxPanY}*0.5)`;
+  } else if (camMode === 2) {
+    // Diagonal crane up-right
+    cropExprX = `(${maxPanX})*(t/${dur.toFixed(2)})`;
+    cropExprY = `(${maxPanY})*(1-t/${dur.toFixed(2)})`;
+  } else if (camMode === 3) {
+    // Diagonal crane down-left
+    cropExprX = `(${maxPanX})*(1-t/${dur.toFixed(2)})`;
+    cropExprY = `(${maxPanY})*(t/${dur.toFixed(2)})`;
+  } else if (camMode === 4) {
+    // Gentle vertical tilt up + slight pan
+    cropExprX = `(${maxPanX}*0.5)+(${maxPanX}*0.35)*sin(t*0.6)`;
+    cropExprY = `(${maxPanY})*(1-t/${dur.toFixed(2)})`;
+  } else {
+    // Gentle horizontal sway
+    cropExprX = `(${maxPanX}*0.5)+(${maxPanX}*0.45)*sin(t*0.55)`;
+    cropExprY = `(${maxPanY}*0.5)+(${maxPanY}*0.30)*cos(t*0.45)`;
+  }
+  const cameraFilter = `scale=${overscanW}:${overscanH}:flags=lanczos,crop=${width}:${height}:${cropExprX}:${cropExprY}`;
 
   await new Promise((resolve, reject) => {
     const ff = spawn(
@@ -642,7 +806,7 @@ export async function renderLipSyncSceneClip({
         "-i",
         "pipe:0",
         "-vf",
-        `scale=${width}:${height}:flags=lanczos`,
+        cameraFilter,
         "-c:v",
         "libx264",
         "-preset",
@@ -661,9 +825,10 @@ export async function renderLipSyncSceneClip({
 
     (async () => {
       for (let f = 0; f < totalFrames; f++) {
+        const tSec = f / fps;
         const env = smoothEnv[f] || { mouthOpen: 0, mouthSpread: 0 };
         const blinkAmount = computeNaturalBlinkAtFrame(f, fps, sceneIndex);
-        const breathPhase = Math.sin((f / fps) * Math.PI * 1.15);
+        const breathPhase = Math.sin(tSec * Math.PI * 1.15);
         const outFrame = applyLocalizedSmoothMouthRGBA(
           baseFrame,
           renderW,
@@ -672,6 +837,16 @@ export async function renderLipSyncSceneClip({
           env,
           blinkAmount,
           breathPhase
+        );
+        applyLivingBackgroundAndCameraRGBA(
+          outFrame,
+          renderW,
+          renderH,
+          tSec,
+          sceneIndex,
+          primaryFaceCx,
+          primaryFaceCy,
+          particles
         );
 
         if (!ff.stdin.write(outFrame)) {
