@@ -293,7 +293,7 @@ export async function produceEpisodeForLanguage({ episodeData, episodeDir, asset
       ? real3dClipPath
       : baseCleanPng;
 
-    const realMotionClip = path.join(workDir, `scene_${scene.id}_smoothmouth9x16_${lang}.mp4`);
+    const realMotionClip = path.join(workDir, `scene_${scene.id}_v7photoreal9x16_${lang}.mp4`);
     if (!fs.existsSync(realMotionClip) || fs.statSync(realMotionClip).size < 10000) {
       console.log(`   👄 [9:16 ${lang.toUpperCase()}] Renderizando Lip-Sync Suave 30fps (0% distorção de fundo) sincronizado com a voz: Cena ${scene.id} (${scene.character})`);
       await renderLipSyncSceneClip({

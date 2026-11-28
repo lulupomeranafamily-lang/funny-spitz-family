@@ -1,122 +1,18 @@
-import fs from 'fs';
-import path from 'path';
-import { execFileSync, spawn } from 'child_process';
-import ffmpegPath from 'ffmpeg-static';
-import sharp from 'sharp';
-
-export const CHARACTER_RIGS = {};
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
+import ffmpegPath from "ffmpeg-static";
+import sharp from "sharp";
 
 /**
- * Extract frame-accurate 30fps Lip-Sync envelope (mouthOpen + mouthSpread) from an MP3/WAV/M4A voice file,
- * smoothed with a 5-tap Gaussian temporal filter so mouth movements are velvety-smooth and natural.
- */
-export function extractAudioLipSyncEnvelope(audioPath, totalFrames, fps = 30) {
-  const envelope = [];
-  if (!audioPath || !fs.existsSync(audioPath)) {
-    for (let f = 0; f < totalFrames; f++) {
-      const t = f / fps;
-      const open = Math.max(0, Math.sin(t * 12) * 0.45 + Math.sin(t * 19) * 0.35 + 0.25);
-      envelope.push({ mouthOpen: Math.min(1.05, open), mouthSpread: Math.sin(t * 8) * 0.5 });
-    }
-    return smoothLipSyncEnvelope(envelope);
-  }
-
-  try {
-    const sampleRate = 16000;
-    const pcmBuf = execFileSync(ffmpegPath, [
-      '-i', audioPath,
-      '-ac', '1',
-      '-ar', String(sampleRate),
-      '-f', 's16le',
-      'pipe:1'
-    ], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 25 * 1024 * 1024 });
-
-    const samples = new Int16Array(pcmBuf.buffer, pcmBuf.byteOffset, Math.floor(pcmBuf.byteLength / 2));
-    const samplesPerFrame = Math.floor(sampleRate / fps);
-
-    const rawRms = new Float32Array(totalFrames);
-    const rawZcr = new Float32Array(totalFrames);
-    let peakRms = 0.01;
-
-    for (let f = 0; f < totalFrames; f++) {
-      const startSample = f * samplesPerFrame;
-      const endSample = Math.min(samples.length, startSample + samplesPerFrame);
-      if (startSample >= samples.length || endSample <= startSample) continue;
-
-      let sumSq = 0;
-      let zeroCrossings = 0;
-      let prev = samples[startSample];
-      for (let i = startSample; i < endSample; i++) {
-        const val = samples[i] / 32768.0;
-        sumSq += val * val;
-        if ((samples[i] >= 0 && prev < 0) || (samples[i] < 0 && prev >= 0)) {
-          zeroCrossings++;
-        }
-        prev = samples[i];
-      }
-      const count = endSample - startSample;
-      const rms = Math.sqrt(sumSq / count);
-      rawRms[f] = rms;
-      rawZcr[f] = zeroCrossings / count;
-      if (rms > peakRms) peakRms = rms;
-    }
-
-    let prevOpen = 0;
-    for (let f = 0; f < totalFrames; f++) {
-      const globalNorm = rawRms[f] / (peakRms * 0.80);
-      if (globalNorm < 0.085) {
-        prevOpen = prevOpen * 0.45;
-        envelope.push({ mouthOpen: prevOpen < 0.04 ? 0.0 : prevOpen, mouthSpread: 0.0 });
-        continue;
-      }
-
-      let localMin = rawRms[f];
-      let localMax = rawRms[f];
-      for (let k = Math.max(0, f - 4); k <= Math.min(totalFrames - 1, f + 4); k++) {
-        if (rawRms[k] < localMin) localMin = rawRms[k];
-        if (rawRms[k] > localMax) localMax = rawRms[k];
-      }
-
-      const localSpan = Math.max(peakRms * 0.07, localMax - localMin);
-      const syllablePhase = (rawRms[f] - localMin) / localSpan;
-
-      let targetOpen;
-      if (syllablePhase < 0.26) {
-        targetOpen = 0.0;
-      } else if (syllablePhase < 0.55) {
-        targetOpen = 0.32 + ((syllablePhase - 0.26) / 0.29) * 0.36;
-      } else {
-        targetOpen = 0.74 + ((syllablePhase - 0.55) / 0.45) * 0.34 * Math.min(1.2, globalNorm);
-      }
-
-      const smoothedOpen = prevOpen * 0.35 + targetOpen * 0.65;
-      prevOpen = smoothedOpen;
-
-      const mouthSpread = Math.max(-0.65, Math.min(0.75, (rawZcr[f] - 0.11) * 7.0));
-      envelope.push({
-        mouthOpen: smoothedOpen < 0.04 ? 0.0 : smoothedOpen,
-        mouthSpread
-      });
-    }
-  } catch {
-    for (let f = 0; f < totalFrames; f++) {
-      const t = f / fps;
-      const open = Math.max(0, Math.sin(t * 12) * 0.45 + Math.sin(t * 19) * 0.35 + 0.25);
-      envelope.push({ mouthOpen: Math.min(1.05, open), mouthSpread: Math.sin(t * 8) * 0.5 });
-    }
-  }
-
-  return smoothLipSyncEnvelope(envelope);
-}
-
-/**
- * 5-tap Gaussian temporal smoothing kernel for organic, non-robotic mouth motion.
+ * Smooths the 30fps lip-sync envelope with a 5-tap Gaussian temporal kernel
+ * so mouth opening and closing is velvety-smooth, organic, and natural (never robotic).
  */
 export function smoothLipSyncEnvelope(rawEnv) {
   const n = rawEnv.length;
-  if (n === 0) return rawEnv;
+  if (n === 0) return [];
   const weights = [0.10, 0.22, 0.36, 0.22, 0.10];
-  return rawEnv.map((_, i) => {
+  return rawEnv.map((item, i) => {
     let sumOpen = 0;
     let sumSpread = 0;
     for (let k = -2; k <= 2; k++) {
@@ -126,17 +22,234 @@ export function smoothLipSyncEnvelope(rawEnv) {
       sumSpread += (rawEnv[idx].mouthSpread || 0) * w;
     }
     return {
-      mouthOpen: sumOpen < 0.035 ? 0.0 : sumOpen,
+      mouthOpen: sumOpen < 0.04 ? 0.0 : sumOpen,
       mouthSpread: sumSpread
     };
   });
 }
 
 /**
- * Automatically detects the speaking dog's mouth center (cx, cy) and radii (rx, ry)
- * in a full-scene 3D photograph or video frame.
+ * Extracts a 30fps audio amplitude & syllable envelope from the character's voice audio file.
  */
-export function detectMouthInSceneRGBA(buf, W, H, hintCx = 0.50, hintCy = 0.48, searchRx = 0.22, searchRy = 0.20) {
+export function extractAudioLipSyncEnvelope(audioPath, totalFrames, fps = 30) {
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    return Array.from({ length: totalFrames }, (_, i) => ({
+      mouthOpen: 0.25 + 0.35 * Math.abs(Math.sin(i * 0.32)),
+      mouthSpread: 0.15 * Math.sin(i * 0.20)
+    }));
+  }
+
+  const sampleRate = 8000;
+  const res = spawnSync(
+    ffmpegPath,
+    [
+      "-i",
+      audioPath,
+      "-f",
+      "s16le",
+      "-ac",
+      "1",
+      "-ar",
+      String(sampleRate),
+      "pipe:1"
+    ],
+    { maxBuffer: 20 * 1024 * 1024 }
+  );
+
+  const pcmBuf = res.stdout;
+  if (!pcmBuf || pcmBuf.length < 4) {
+    return Array.from({ length: totalFrames }, () => ({ mouthOpen: 0, mouthSpread: 0 }));
+  }
+
+  const totalSamples = Math.floor(pcmBuf.length / 2);
+  const samplesPerFrame = Math.max(1, Math.floor(sampleRate / fps));
+  const rawRms = new Float32Array(totalFrames);
+  const rawZcr = new Float32Array(totalFrames);
+  let maxRms = 0.001;
+
+  for (let f = 0; f < totalFrames; f++) {
+    const startSample = f * samplesPerFrame;
+    const endSample = Math.min(totalSamples, startSample + samplesPerFrame);
+    if (startSample >= totalSamples) break;
+
+    let sumSq = 0;
+    let zeroCrossings = 0;
+    let prevVal = 0;
+    const count = Math.max(1, endSample - startSample);
+
+    for (let s = startSample; s < endSample; s++) {
+      const val = pcmBuf.readInt16LE(s * 2) / 32768.0;
+      sumSq += val * val;
+      if ((val >= 0 && prevVal < 0) || (val < 0 && prevVal >= 0)) {
+        zeroCrossings++;
+      }
+      prevVal = val;
+    }
+
+    const rms = Math.sqrt(sumSq / count);
+    rawRms[f] = rms;
+    rawZcr[f] = zeroCrossings / count;
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  const rawEnv = [];
+  let smoothOpen = 0;
+  let smoothSpread = 0;
+
+  for (let f = 0; f < totalFrames; f++) {
+    const normRms = Math.min(1.0, rawRms[f] / (maxRms * 0.72));
+    const gate = normRms < 0.08 ? 0.0 : Math.pow((normRms - 0.08) / 0.92, 0.78);
+    const syllableOsc = 0.84 + 0.16 * Math.sin(f * 0.72);
+    const targetOpen = Math.min(1.0, gate * syllableOsc);
+    const targetSpread = gate > 0.08 ? Math.min(1.0, rawZcr[f] * 3.0) * gate : 0.0;
+
+    const alphaOpen = targetOpen > smoothOpen ? 0.62 : 0.38;
+    smoothOpen = smoothOpen + alphaOpen * (targetOpen - smoothOpen);
+    smoothSpread = smoothSpread * 0.65 + targetSpread * 0.35;
+
+    rawEnv.push({
+      mouthOpen: smoothOpen < 0.03 ? 0 : Number(smoothOpen.toFixed(3)),
+      mouthSpread: Number(smoothSpread.toFixed(3))
+    });
+  }
+
+  return smoothLipSyncEnvelope(rawEnv);
+}
+
+/**
+ * Helper to detect a single dog's mouth & eyes inside a specific normalized search box [xMin, xMax, yMin, yMax].
+ */
+function detectSingleDogRigInZone(buf, W, H, xMin, xMax, yMin, yMax, isWide) {
+  let sumX = 0, sumY = 0, sumW = 0, minX = W, maxX = 0, minY = H, maxY = 0;
+  const x0 = Math.max(0, Math.floor(W * xMin));
+  const x1 = Math.min(W - 1, Math.ceil(W * xMax));
+  const y0 = Math.max(0, Math.floor(H * yMin));
+  const y1 = Math.min(H - 1, Math.ceil(H * yMax));
+
+  for (let y = y0; y <= y1; y++) {
+    const rowOff = y * W * 4;
+    for (let x = x0; x <= x1; x++) {
+      const i = rowOff + x * 4;
+      const r = buf[i], g = buf[i + 1], b = buf[i + 2];
+      // Strict magenta-pink tongue signature (excludes yellow/cream fur where g >> b)
+      if (r > 125 && r > g + 24 && b >= g - 16 && g < 178) {
+        const w = (r - g);
+        sumX += x * w;
+        sumY += y * w;
+        sumW += w;
+        if (w > 28) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+
+  const defaultCx = (xMin + xMax) * 0.5;
+  const defaultCy = (yMin + yMax) * 0.5;
+  const cx = sumW >= 120 ? (sumX / sumW / W) : defaultCx;
+  const cy = sumW >= 120 ? (((minY + maxY) * 0.5) / H) : defaultCy;
+  const rx = sumW >= 120
+    ? Math.max(isWide ? 0.015 : 0.042, Math.min(isWide ? 0.036 : 0.074, ((maxX - minX) / W) * 0.62))
+    : (isWide ? 0.022 : 0.058);
+  const ry = sumW >= 120
+    ? Math.max(isWide ? 0.020 : 0.024, Math.min(isWide ? 0.056 : 0.056, ((maxY - minY) / H) * 0.56))
+    : (isWide ? 0.032 : 0.034);
+
+  // Locate the two dark eyes above-left and above-right of the mouth center (cx, cy)
+  const eyeOffsetY = ry * (isWide ? 2.15 : 2.55);
+  const eyeOffsetX = rx * (isWide ? 1.15 : 0.85);
+  const eyeSearchRx = rx * 0.45;
+  const eyeSearchRy = ry * 0.65;
+
+  function findDarkEyeCenter(hintEx, hintEy) {
+    let eSumX = 0, eSumY = 0, eSumW = 0;
+    const ex0 = Math.max(0, Math.floor((hintEx - eyeSearchRx) * W));
+    const ex1 = Math.min(W - 1, Math.ceil((hintEx + eyeSearchRx) * W));
+    const ey0 = Math.max(0, Math.floor((hintEy - eyeSearchRy) * H));
+    const ey1 = Math.min(H - 1, Math.ceil((hintEy + eyeSearchRy) * H));
+    for (let y = ey0; y <= ey1; y++) {
+      for (let x = ex0; x <= ex1; x++) {
+        const i = (y * W + x) * 4;
+        const luma = buf[i] * 0.3 + buf[i + 1] * 0.59 + buf[i + 2] * 0.11;
+        if (luma < 52) {
+          const w = 55 - luma;
+          eSumX += x * w;
+          eSumY += y * w;
+          eSumW += w;
+        }
+      }
+    }
+    if (eSumW > 90) {
+      return { ex: (eSumX / eSumW) / W, ey: (eSumY / eSumW) / H };
+    }
+    return { ex: hintEx, ey: hintEy };
+  }
+
+  const leftEye = findDarkEyeCenter(cx - eyeOffsetX, cy - eyeOffsetY);
+  const rightEye = findDarkEyeCenter(cx + eyeOffsetX, cy - eyeOffsetY);
+
+  return {
+    cx,
+    cy,
+    rx,
+    ry,
+    baseOpen: 0.78,
+    hasOpenTongue: sumW >= 120,
+    leftEye: { cx: leftEye.ex, cy: leftEye.ey, rx: rx * 0.26, ry: ry * 0.34 },
+    rightEye: { cx: rightEye.ex, cy: rightEye.ey, rx: rx * 0.26, ry: ry * 0.34 }
+  };
+}
+
+/**
+ * Automatically detects the speaking dog's (or all 5 family dogs') mouth & eye rigs
+ * in a full-scene photorealistic portrait or 3D video frame.
+ */
+export function detectMouthInSceneRGBA(buf, W, H, character = "VLAD") {
+  // House exterior establishing shot (NARRADOR) has no dog mouth to warp
+  if (character === "NARRADOR") {
+    return [];
+  }
+
+  const isWide = W >= H;
+
+  // Finale group shot (FAMILIA): detect all 5 dogs' mouths so the whole family speaks and blinks in unison!
+  if (character === "FAMILIA") {
+    const zones = isWide
+      ? [
+          [0.12, 0.20, 0.46, 0.60],
+          [0.31, 0.39, 0.45, 0.58],
+          [0.48, 0.55, 0.50, 0.64],
+          [0.65, 0.73, 0.46, 0.60],
+          [0.83, 0.91, 0.52, 0.66]
+        ]
+      : [
+          [0.21, 0.33, 0.40, 0.50],
+          [0.70, 0.82, 0.40, 0.50],
+          [0.45, 0.58, 0.55, 0.65],
+          [0.21, 0.33, 0.68, 0.745],
+          [0.72, 0.84, 0.65, 0.735]
+        ];
+    return zones
+      .map(([xMin, xMax, yMin, yMax]) => detectSingleDogRigInZone(buf, W, H, xMin, xMax, yMin, yMax, isWide))
+      .filter((r) => r.hasOpenTongue);
+  }
+
+  // Individual speaking character portrait: tight central snout box excludes sofa, dress, blouse, and eyeglasses!
+  const xMin = isWide ? 0.465 : 0.43;
+  const xMax = isWide ? 0.535 : 0.57;
+  const yMin = 0.435;
+  const yMax = 0.545;
+  return [detectSingleDogRigInZone(buf, W, H, xMin, xMax, yMin, yMax, isWide)];
+}
+
+/**
+ * Sub-pixel mouth tracking within a tight box around an already-detected mouth rig
+ * for 3D video clips (like Wan 2.2 14B) where the dog's head moves slightly frame-to-frame.
+ */
+export function trackMouthInFrameRGBA(buf, W, H, hintCx = 0.505, hintCy = 0.465, searchRx = 0.045, searchRy = 0.038) {
   const minX = Math.max(0, Math.floor((hintCx - searchRx) * W));
   const maxX = Math.min(W - 1, Math.ceil((hintCx + searchRx) * W));
   const minY = Math.max(0, Math.floor((hintCy - searchRy) * H));
@@ -145,10 +258,6 @@ export function detectMouthInSceneRGBA(buf, W, H, hintCx = 0.50, hintCy = 0.48, 
   let sumX = 0;
   let sumY = 0;
   let sumW = 0;
-  let minTongueX = W;
-  let maxTongueX = 0;
-  let minTongueY = H;
-  let maxTongueY = 0;
 
   for (let y = minY; y <= maxY; y++) {
     const rowOff = y * W * 4;
@@ -157,210 +266,256 @@ export function detectMouthInSceneRGBA(buf, W, H, hintCx = 0.50, hintCy = 0.48, 
       const r = buf[i];
       const g = buf[i + 1];
       const b = buf[i + 2];
-      // True Pink Tongue signature (magenta-red: r > g + 26, b close to g so yellow/golden fur is excluded!)
-      if (r > 115 && r > g + 26 && b >= g - 14 && g < 165) {
-        // Favor pixels closer to center (hintCx, hintCy)
-        const distNorm = Math.hypot((x / W - hintCx) / searchRx, (y / H - hintCy) / searchRy);
-        const spatialW = Math.max(0.2, 1.0 - distNorm * 0.6);
-        const w = (r - g) * spatialW;
+      if (r > 120 && r > g + 24 && b >= g - 16 && g < 175) {
+        const w = r - g;
         sumX += x * w;
         sumY += y * w;
         sumW += w;
-        if (w > 18) {
-          if (x < minTongueX) minTongueX = x;
-          if (x > maxTongueX) maxTongueX = x;
-          if (y < minTongueY) minTongueY = y;
-          if (y > maxTongueY) maxTongueY = y;
-        }
       }
     }
   }
 
-  const isVertical = H > W;
-  const defaultRx = isVertical ? 0.062 : 0.036;
-  const defaultRy = isVertical ? 0.028 : 0.032;
-
-  if (sumW > 220) {
-    const cx = (sumX / sumW) / W;
-    const cy = (sumY / sumW) / H;
-    const estRx = Math.max(defaultRx * 0.7, Math.min(defaultRx * 1.35, ((maxTongueX - minTongueX) / W) * 0.85));
-    const estRy = Math.max(defaultRy * 0.7, Math.min(defaultRy * 1.35, ((maxTongueY - minTongueY) / H) * 0.75));
+  if (sumW > 180) {
+    const rawCx = sumX / sumW / W;
+    const rawCy = sumY / sumW / H;
     return {
-      cx,
-      cy,
-      rx: estRx || defaultRx,
-      ry: estRy || defaultRy,
-      baseOpen: 0.78,
+      cx: Math.max(hintCx - 0.014, Math.min(hintCx + 0.014, rawCx)),
+      cy: Math.max(hintCy - 0.012, Math.min(hintCy + 0.012, rawCy)),
       hasOpenTongue: true
     };
   }
-
-  return {
-    cx: hintCx,
-    cy: hintCy,
-    rx: defaultRx,
-    ry: defaultRy,
-    baseOpen: 0.78,
-    hasOpenTongue: false
-  };
+  return { cx: hintCx, cy: hintCy, hasOpenTongue: false };
 }
 
 /**
- * Strictly localized, diffeomorphic (non-folding) Lower-Jaw & Mouth Lip-Sync shader.
- * Modifies ONLY the tiny mouth/chin box -> 0.00% background distortion guaranteed!
+ * Applies strictly localized, diffeomorphic V7 Lower-Jaw & Mouth Lip-Sync (plus optional natural eye blink
+ * and subtle interior chest breathing) in-place on an RGBA frame buffer.
+ * Zero pixels of the outer fur silhouette or background are ever touched -> 0.00% background distortion!
  */
-export function applyLocalizedSmoothMouthRGBA(srcBuf, W, H, mouthRig, envState) {
+export function applyLocalizedSmoothMouthRGBA(srcBuf, W, H, mouthRigs, envState, blinkAmount = 0, breathPhase = 0) {
+  const rigs = Array.isArray(mouthRigs) ? mouthRigs : [mouthRigs];
+  if (rigs.length === 0) return Buffer.from(srcBuf);
+
   const dstBuf = Buffer.from(srcBuf);
 
-  const mCx = mouthRig.cx * W;
-  const mCy = mouthRig.cy * H;
-  const mRx = (mouthRig.rx || 0.062) * W;
-  const mRy = (mouthRig.ry || 0.028) * H;
-  const baseOpen = mouthRig.baseOpen ?? 0.78;
-  const mouthOpen = envState.mouthOpen ?? baseOpen;
-  const closure = (baseOpen - mouthOpen) / Math.max(0.01, baseOpen);
-  const mouthSpread = envState.mouthSpread || 0;
+  for (const mouthRig of rigs) {
+    if (!mouthRig) continue;
+    const mCx = mouthRig.cx * W;
+    const mCy = mouthRig.cy * H;
+    const mRx = (mouthRig.rx || 0.058) * W;
+    const mRy = (mouthRig.ry || 0.034) * H;
+    const baseOpen = mouthRig.baseOpen ?? 0.78;
+    const mouthOpen = envState.mouthOpen ?? baseOpen;
+    const closure = Math.max(-0.22, Math.min(1.0, (baseOpen - mouthOpen) / Math.max(0.01, baseOpen)));
+    const mouthSpread = envState.mouthSpread || 0;
 
-  const boxLeft = Math.max(0, Math.floor(mCx - mRx * 1.35));
-  const boxRight = Math.min(W - 1, Math.ceil(mCx + mRx * 1.35));
-  const upperLipAnchorY = mCy - mRy * 0.25;
-  const lowerChinLimitY = mCy + mRy * 2.10;
-  const boxTop = Math.max(0, Math.floor(upperLipAnchorY - 2));
-  const boxBottom = Math.min(H - 1, Math.ceil(lowerChinLimitY + 2));
-  const spanY = Math.max(4, lowerChinLimitY - upperLipAnchorY);
-
-  for (let y = boxTop; y <= boxBottom; y++) {
-    for (let x = boxLeft; x <= boxRight; x++) {
-      const dxM = (x - mCx) / (mRx * 1.28);
-      if (Math.abs(dxM) >= 1.28) continue;
-
-      let srcX = x;
-      let srcY = y;
-
-      if (y > upperLipAnchorY && y < lowerChinLimitY) {
-        const horizM = Math.cos((dxM / 1.28) * (Math.PI / 2)) ** 2;
-        const relY = (y - upperLipAnchorY) / spanY;
-        const vertM = Math.sin(relY * Math.PI) ** 1.2;
-
-        if (mouthRig.hasOpenTongue) {
-          if (closure >= 0) {
-            const jawLift = closure * mRy * 0.52 * horizM * vertM;
-            srcY += jawLift;
-          } else if (relY > 0.16) {
-            const openRelY = (relY - 0.16) / 0.84;
-            const dropEnv = Math.sin(openRelY * Math.PI) ** 1.25;
-            const jawDrop = (-closure) * mRy * 0.75 * horizM * dropEnv;
-            srcY -= jawDrop;
-          }
-        } else {
-          // Initially closed mouth: gently drop lower jaw on vowels
-          if (mouthOpen > 0.10 && relY > 0.12) {
-            const openRelY = (relY - 0.12) / 0.88;
-            const dropEnv = Math.sin(openRelY * Math.PI) ** 1.25;
-            srcY -= mouthOpen * mRy * 0.65 * horizM * dropEnv;
-          }
+    // 1. Subtle interior-only chest breathing below the chin (0% outer edge or background movement!)
+    if (Math.abs(breathPhase) > 0.01) {
+      const bCx = mCx;
+      const bCy = mCy + mRy * 3.2;
+      const bRx = mRx * 1.9;
+      const bRy = mRy * 1.8;
+      const bx0 = Math.max(0, Math.floor(bCx - bRx));
+      const bx1 = Math.min(W - 1, Math.ceil(bCx + bRx));
+      const by0 = Math.max(0, Math.floor(bCy - bRy));
+      const by1 = Math.min(H - 1, Math.ceil(bCy + bRy));
+      for (let y = by0; y <= by1; y++) {
+        const dy = (y - bCy) / bRy;
+        if (Math.abs(dy) >= 1.0) continue;
+        for (let x = bx0; x <= bx1; x++) {
+          const dx = (x - bCx) / bRx;
+          const r2 = dx * dx + dy * dy;
+          if (r2 >= 1.0) continue;
+          const mask = (1.0 - r2) * (1.0 - r2);
+          const sy = Math.max(0, Math.min(H - 1.001, y - breathPhase * 2.2 * mask));
+          const iy0 = Math.floor(sy), iy1 = iy0 + 1, fy = sy - iy0;
+          const i0 = (iy0 * W + x) * 4, i1 = (iy1 * W + x) * 4, dI = (y * W + x) * 4;
+          dstBuf[dI] = Math.round(srcBuf[i0] * (1 - fy) + srcBuf[i1] * fy);
+          dstBuf[dI + 1] = Math.round(srcBuf[i0 + 1] * (1 - fy) + srcBuf[i1 + 1] * fy);
+          dstBuf[dI + 2] = Math.round(srcBuf[i0 + 2] * (1 - fy) + srcBuf[i1 + 2] * fy);
         }
-
-        const spreadFactor = mouthSpread * 0.14 * horizM * vertM;
-        srcX -= (x - mCx) * spreadFactor;
       }
+    }
 
-      const sx = Math.max(0, Math.min(W - 1.001, srcX));
-      const sy = Math.max(0, Math.min(H - 1.001, srcY));
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
-      const x1 = x0 + 1;
-      const y1 = y0 + 1;
-      const fx = sx - x0;
-      const fy = sy - y0;
+    // 2. Strictly localized natural eyelid blink over leftEye and rightEye (0% glasses or background distortion!)
+    if (blinkAmount > 0.02 && mouthRig.leftEye && mouthRig.rightEye) {
+      for (const eye of [mouthRig.leftEye, mouthRig.rightEye]) {
+        const eCx = eye.cx * W;
+        const eCy = eye.cy * H;
+        const eRx = eye.rx * W;
+        const eRy = eye.ry * H;
+        const ex0 = Math.max(0, Math.floor(eCx - eRx));
+        const ex1 = Math.min(W - 1, Math.ceil(eCx + eRx));
+        const ey0 = Math.max(0, Math.floor(eCy - eRy));
+        const ey1 = Math.min(H - 1, Math.ceil(eCy + eRy));
+        const lidSampleY = Math.max(0, Math.floor(eCy - eRy * 1.05));
+        const lidSampleI = (lidSampleY * W + Math.round(eCx)) * 4;
+        const lidR = Math.min(42, srcBuf[lidSampleI] * 0.45 + 14);
+        const lidG = Math.min(36, srcBuf[lidSampleI + 1] * 0.42 + 12);
+        const lidB = Math.min(36, srcBuf[lidSampleI + 2] * 0.42 + 12);
 
-      const i00 = (y0 * W + x0) * 4;
-      const i10 = (y0 * W + x1) * 4;
-      const i01 = (y1 * W + x0) * 4;
-      const i11 = (y1 * W + x1) * 4;
-
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
-
-      let r = srcBuf[i00] * w00 + srcBuf[i10] * w10 + srcBuf[i01] * w01 + srcBuf[i11] * w11;
-      let g = srcBuf[i00 + 1] * w00 + srcBuf[i10 + 1] * w10 + srcBuf[i01 + 1] * w01 + srcBuf[i11 + 1] * w11;
-      let b = srcBuf[i00 + 2] * w00 + srcBuf[i10 + 2] * w10 + srcBuf[i01 + 2] * w01 + srcBuf[i11 + 2] * w11;
-
-      if (mouthRig.hasOpenTongue) {
-        const openRatio = Math.min(1.0, Math.max(0.0, mouthOpen / baseOpen));
-        if (openRatio < 0.94) {
-          const dxLip = (x - mCx) / (mRx * 1.04);
-          const dyLip = (y - (mCy + mRy * 0.05)) / (mRy * 1.12);
-          const inMouthEllipse = dxLip * dxLip + dyLip * dyLip;
-
-          if (inMouthEllipse < 1.08 && Math.abs(dxLip) < 0.98) {
-            const topSmileY = mCy - mRy * 0.18 + 0.18 * mRy * (1.0 - dxLip * dxLip);
-            const bottomOpenY = mCy + mRy * 0.92;
-            const currentLowerLipY = topSmileY + (bottomOpenY - topSmileY) * (0.05 + 0.95 * openRatio);
-
-            const isTruePinkTongue = (r > 105 && r > g + 22 && b >= g - 14);
-            const isTrueDarkInnerMouth = (r < 85 && g < 72 && b < 72 && Math.abs(dxLip) < 0.85);
-
-            if ((isTruePinkTongue || isTrueDarkInnerMouth) && y >= currentLowerLipY - mRy * 0.12) {
-              const distBelowLip = (y - currentLowerLipY) / mRy;
-              const horizSoft = Math.cos((dxLip / 0.98) * (Math.PI / 2)) ** 1.4;
-              const radialFade = Math.min(1.0, (1.08 - inMouthEllipse) * 2.8) * horizSoft;
-
-              if (distBelowLip < 0.15) {
-                const lipEdgeW = Math.min(0.95, (1.0 - openRatio * 0.45) * radialFade);
-                r = r * (1 - lipEdgeW) + 32 * lipEdgeW;
-                g = g * (1 - lipEdgeW) + 24 * lipEdgeW;
-                b = b * (1 - lipEdgeW) + 24 * lipEdgeW;
-              } else {
-                const leftSampleX = Math.max(0, Math.min(W - 1, Math.round(mCx - mRx * 1.38 - Math.abs(x - mCx) * 0.15)));
-                const rightSampleX = Math.max(0, Math.min(W - 1, Math.round(mCx + mRx * 1.38 + Math.abs(x - mCx) * 0.15)));
-                const cheekSampleY = Math.max(0, Math.min(H - 1, Math.round(y + mRy * 0.25)));
-                const lIdx = (cheekSampleY * W + leftSampleX) * 4;
-                const rIdx = (cheekSampleY * W + rightSampleX) * 4;
-                const rightWeight = Math.min(1, Math.max(0, (dxLip + 1.0) * 0.5));
-                const furR = srcBuf[lIdx] * (1 - rightWeight) + srcBuf[rIdx] * rightWeight;
-                const furG = srcBuf[lIdx + 1] * (1 - rightWeight) + srcBuf[rIdx + 1] * rightWeight;
-                const furB = srcBuf[lIdx + 2] * (1 - rightWeight) + srcBuf[rIdx + 2] * rightWeight;
-
-                const coverW = Math.min(0.96, Math.min(1.0, (distBelowLip - 0.15) * 4.2 + 0.65) * radialFade);
-                r = r * (1 - coverW) + furR * coverW;
-                g = g * (1 - coverW) + furG * coverW;
-                b = b * (1 - coverW) + furB * coverW;
-              }
+        for (let y = ey0; y <= ey1; y++) {
+          const dy = (y - eCy) / eRy;
+          for (let x = ex0; x <= ex1; x++) {
+            const dx = (x - eCx) / eRx;
+            const r2 = dx * dx + dy * dy;
+            if (r2 >= 1.0) continue;
+            const lidLineDy = -1.0 + blinkAmount * 2.05;
+            if (dy <= lidLineDy) {
+              const radialSoft = Math.pow(1.0 - r2, 0.75);
+              const w = Math.min(0.94, radialSoft * blinkAmount);
+              const dI = (y * W + x) * 4;
+              dstBuf[dI] = Math.round(dstBuf[dI] * (1 - w) + lidR * w);
+              dstBuf[dI + 1] = Math.round(dstBuf[dI + 1] * (1 - w) + lidG * w);
+              dstBuf[dI + 2] = Math.round(dstBuf[dI + 2] * (1 - w) + lidB * w);
             }
           }
         }
       }
+    }
 
-      const dstIdx = (y * W + x) * 4;
-      dstBuf[dstIdx] = Math.round(r);
-      dstBuf[dstIdx + 1] = Math.round(g);
-      dstBuf[dstIdx + 2] = Math.round(b);
+    // 3. V7 Smooth Natural Lower-Jaw & Mouth Lip-Sync
+    const boxLeft = Math.max(0, Math.floor(mCx - mRx * 1.35));
+    const boxRight = Math.min(W - 1, Math.ceil(mCx + mRx * 1.35));
+    const upperLipAnchorY = mCy - mRy * 0.85;
+    const lowerChinLimitY = mCy + mRy * 1.85;
+    const boxTop = Math.max(0, Math.floor(upperLipAnchorY - 2));
+    const boxBottom = Math.min(H - 1, Math.ceil(lowerChinLimitY + 2));
+    const spanY = lowerChinLimitY - upperLipAnchorY;
+
+    for (let y = boxTop; y <= boxBottom; y++) {
+      for (let x = boxLeft; x <= boxRight; x++) {
+        const dxM = (x - mCx) / (mRx * 1.25);
+        if (Math.abs(dxM) >= 1.25) continue;
+
+        let srcX = x;
+        let srcY = y;
+
+        const horizM = Math.cos((dxM / 1.25) * (Math.PI / 2)) ** 1.6;
+        if (y > upperLipAnchorY && y < lowerChinLimitY) {
+          const relY = (y - upperLipAnchorY) / spanY;
+          const vertM = Math.sin(relY * Math.PI) ** 1.2;
+
+          if (closure >= 0) {
+            const jawLift = closure * mRy * 0.62 * horizM * vertM;
+            srcY += jawLift;
+          } else if (relY > 0.16) {
+            const openRelY = (relY - 0.16) / 0.84;
+            const dropEnv = Math.sin(openRelY * Math.PI) ** 1.25;
+            const jawDrop = -closure * mRy * 0.65 * horizM * dropEnv;
+            srcY -= jawDrop;
+          }
+
+          const spreadFactor = mouthSpread * 0.12 * horizM * vertM;
+          srcX -= (x - mCx) * spreadFactor;
+        }
+
+        const sx = Math.max(0, Math.min(W - 1.001, srcX));
+        const sy = Math.max(0, Math.min(H - 1.001, srcY));
+        const x0 = Math.floor(sx), y0 = Math.floor(sy), x1 = x0 + 1, y1 = y0 + 1;
+        const fx = sx - x0, fy = sy - y0;
+        const i00 = (y0 * W + x0) * 4, i10 = (y0 * W + x1) * 4, i01 = (y1 * W + x0) * 4, i11 = (y1 * W + x1) * 4;
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+
+        let r = srcBuf[i00] * w00 + srcBuf[i10] * w10 + srcBuf[i01] * w01 + srcBuf[i11] * w11;
+        let g = srcBuf[i00 + 1] * w00 + srcBuf[i10 + 1] * w10 + srcBuf[i01 + 1] * w01 + srcBuf[i11 + 1] * w11;
+        let b = srcBuf[i00 + 2] * w00 + srcBuf[i10 + 2] * w10 + srcBuf[i01 + 2] * w01 + srcBuf[i11 + 2] * w11;
+
+        const openRatio = Math.min(1.0, Math.max(0.0, mouthOpen / baseOpen));
+        if (openRatio < 0.96) {
+          const dxLip = (x - mCx) / (mRx * 1.15);
+          const dyLip = (y - mCy) / (mRy * 1.15);
+          const inEllipse = dxLip * dxLip + dyLip * dyLip;
+
+          if (inEllipse < 1.25) {
+            const pinkExcess = (r - g - 11) / 20.0;
+            const magentaCheck = Math.max(0, Math.min(1, (b - (g - 18)) / 12.0));
+            const spatialFade = Math.max(0, Math.min(1, (1.25 - inEllipse) * 2.2));
+            const tongueAlpha = Math.max(0, Math.min(1, pinkExcess)) * magentaCheck * spatialFade;
+
+            if (tongueAlpha > 0.005) {
+              const closedLipY = mCy - mRy * 0.25 - 0.18 * mRy * (dxLip * dxLip);
+              const openLipY = mCy + mRy * 0.92;
+              const curLipY = closedLipY + (openLipY - closedLipY) * openRatio;
+
+              const leftX = Math.max(0, Math.min(W - 1, Math.round(mCx - mRx * 1.26 - (mCx - x) * 0.20)));
+              const rightX = Math.max(0, Math.min(W - 1, Math.round(mCx + mRx * 1.26 + (x - mCx) * 0.20)));
+              const chinX = Math.max(0, Math.min(W - 1, Math.round(x)));
+              const furY = Math.max(0, Math.min(H - 1, Math.round(mCy + mRy * 1.12 + (y - curLipY) * 0.45)));
+
+              const lIdx = (furY * W + leftX) * 4;
+              const rIdx = (furY * W + rightX) * 4;
+              const cIdx = (furY * W + chinX) * 4;
+
+              const wRight = 1.0 / (1.0 + Math.exp(-dxLip * 3.5));
+              const sideFurR = srcBuf[lIdx] * (1 - wRight) + srcBuf[rIdx] * wRight;
+              const sideFurG = srcBuf[lIdx + 1] * (1 - wRight) + srcBuf[rIdx + 1] * wRight;
+              const sideFurB = srcBuf[lIdx + 2] * (1 - wRight) + srcBuf[rIdx + 2] * wRight;
+
+              const cIsPink = srcBuf[cIdx] > 110 && srcBuf[cIdx] > srcBuf[cIdx + 1] + 18;
+              const cIsNavy = srcBuf[cIdx + 2] > srcBuf[cIdx] + 12 && srcBuf[cIdx] < 75;
+              const centerW = cIsPink || cIsNavy ? 0.0 : Math.max(0, 1.0 - dxLip * dxLip) * 0.65;
+
+              const furR = srcBuf[cIdx] * centerW + sideFurR * (1 - centerW);
+              const furG = srcBuf[cIdx + 1] * centerW + sideFurG * (1 - centerW);
+              const furB = srcBuf[cIdx + 2] * centerW + sideFurB * (1 - centerW);
+
+              const distFromLip = (y - curLipY) / mRy;
+              const furMask = 1.0 / (1.0 + Math.exp(-(distFromLip - 0.14) * 10.0));
+              const cavityR = g * 0.14 + 12;
+              const cavityG = g * 0.11 + 10;
+              const cavityB = g * 0.12 + 10;
+
+              const closedTargetR = cavityR * (1 - furMask) + furR * furMask;
+              const closedTargetG = cavityG * (1 - furMask) + furG * furMask;
+              const closedTargetB = cavityB * (1 - furMask) + furB * furMask;
+
+              const activeMask = 1.0 / (1.0 + Math.exp(-(distFromLip + 0.55) * 6.0));
+              const strength = (1.0 - openRatio) * activeMask * tongueAlpha;
+
+              r = r * (1 - strength) + closedTargetR * strength;
+              g = g * (1 - strength) + closedTargetG * strength;
+              b = b * (1 - strength) + closedTargetB * strength;
+            }
+          }
+        }
+
+        const dstIdx = (y * W + x) * 4;
+        dstBuf[dstIdx] = Math.round(r);
+        dstBuf[dstIdx + 1] = Math.round(g);
+        dstBuf[dstIdx + 2] = Math.round(b);
+      }
     }
   }
 
   return dstBuf;
 }
 
-export function deformCharacterMultiFaceRGBA(srcBuf) {
-  return srcBuf;
+/**
+ * Generates a natural eye-blink amount [0..1] at frame f (blinks smoothly every ~2.7 seconds).
+ */
+function computeNaturalBlinkAtFrame(f, fps = 30, sceneIndex = 0) {
+  const periodFrames = Math.round(fps * 2.75);
+  const offset = (sceneIndex * 23) % periodFrames;
+  const phase = (f + offset) % periodFrames;
+  // A natural blink lasts ~6 frames (0.20s)
+  if (phase < 6) {
+    return Math.sin((phase / 6) * Math.PI) ** 1.1;
+  }
+  return 0.0;
 }
 
 /**
- * Official Standard 30fps Scene Renderer:
- * - Works directly on 100% integrated full-scene 3D images or 3D video clips (Wan 2.2 / Google Vids 3D)
- * - ZERO floating cutouts, ZERO fake counter bars, ZERO background distortion!
- * - Smooth, natural, syllable-accurate lower-jaw & mouth Lip-Sync movement ("a cereja do bolo")!
+ * Renders a 30fps MP4 scene clip with 100% integrated photorealistic visuals,
+ * 0.00% background distortion, natural eye blinking, and smooth lower-jaw/mouth Lip-Sync.
  */
 export async function renderLipSyncSceneClip({
-  character,
+  character = "VLAD",
   sceneIndex = 0,
   backgroundPath,
   voiceAudioPath,
   outputClipPath,
-  durationSec = 6.0,
+  durationSec,
   fps = 30,
   width = 1920,
   height = 1080
@@ -368,63 +523,91 @@ export async function renderLipSyncSceneClip({
   const totalFrames = Math.ceil(durationSec * fps);
   const smoothEnv = extractAudioLipSyncEnvelope(voiceAudioPath, totalFrames, fps);
 
-  // Check if a real 3D video clip exists for this scene (e.g. clips/scene_XX.mp4 or Wan 2.2 clip)
   const isVideoSource = backgroundPath && /\.(mp4|webm|mov)$/i.test(backgroundPath) && fs.existsSync(backgroundPath);
-
-  // Render at efficient internal resolution (720p equivalent) and let FFmpeg scale cleanly if needed
   const isVertical = height > width;
   const renderW = isVertical ? 720 : 1280;
   const renderH = isVertical ? 1280 : 720;
 
   if (isVideoSource) {
-    const rawFramesBuf = execFileSync(ffmpegPath, [
-      '-i', backgroundPath,
-      '-vf', `fps=20,scale=${renderW}:${renderH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${renderW}:${renderH}`,
-      '-t', '2.5',
-      '-f', 'rawvideo',
-      '-pix_fmt', 'rgba',
-      'pipe:1'
-    ], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 350 * 1024 * 1024 });
+    const rawFramesBuf = execFileSync(
+      ffmpegPath,
+      [
+        "-i",
+        backgroundPath,
+        "-vf",
+        `fps=20,scale=${renderW}:${renderH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${renderW}:${renderH}`,
+        "-t",
+        "2.5",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "pipe:1"
+      ],
+      { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 350 * 1024 * 1024 }
+    );
 
     const frameSize = renderW * renderH * 4;
     const numSourceFrames = Math.max(1, Math.floor(rawFramesBuf.length / frameSize));
     const initialFrame = rawFramesBuf.subarray(0, frameSize);
-    let mouthRig = detectMouthInSceneRGBA(initialFrame, renderW, renderH);
+    const rigs = detectMouthInSceneRGBA(initialFrame, renderW, renderH, character);
 
     await new Promise((resolve, reject) => {
-      const ff = spawn(ffmpegPath, [
-        '-y',
-        '-f', 'rawvideo',
-        '-pix_fmt', 'rgba',
-        '-s', `${renderW}x${renderH}`,
-        '-r', String(fps),
-        '-i', 'pipe:0',
-        '-vf', `scale=${width}:${height}:flags=lanczos`,
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '18',
-        '-pix_fmt', 'yuv420p',
-        outputClipPath
-      ], { stdio: ['pipe', 'ignore', 'ignore'] });
+      const ff = spawn(
+        ffmpegPath,
+        [
+          "-y",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgba",
+          "-s",
+          `${renderW}x${renderH}`,
+          "-r",
+          String(fps),
+          "-i",
+          "pipe:0",
+          "-vf",
+          `scale=${width}:${height}:flags=lanczos`,
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-crf",
+          "18",
+          "-pix_fmt",
+          "yuv420p",
+          outputClipPath
+        ],
+        { stdio: ["pipe", "ignore", "ignore"] }
+      );
 
-      ff.on('close', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`)));
-      ff.on('error', reject);
+      ff.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`FFmpeg lip-sync exited ${code}`))));
+      ff.on("error", reject);
 
       (async () => {
         const cycleLen = Math.max(1, (numSourceFrames - 1) * 2);
+        let trackedCx = rigs[0]?.cx ?? 0.505;
+        let trackedCy = rigs[0]?.cy ?? 0.465;
+
         for (let f = 0; f < totalFrames; f++) {
           const cPos = Math.floor(f * 0.65) % cycleLen;
           const srcIdx = cPos < numSourceFrames ? cPos : cycleLen - cPos;
           const frameSlice = rawFramesBuf.subarray(srcIdx * frameSize, (srcIdx + 1) * frameSize);
-          const tracked = detectMouthInSceneRGBA(frameSlice, renderW, renderH, mouthRig.cx, mouthRig.cy, 0.06, 0.045);
-          if (tracked.hasOpenTongue) {
-            mouthRig.cx = mouthRig.cx * 0.72 + tracked.cx * 0.28;
-            mouthRig.cy = mouthRig.cy * 0.72 + tracked.cy * 0.28;
+
+          if (rigs.length === 1 && character !== "NARRADOR") {
+            const tracked = trackMouthInFrameRGBA(frameSlice, renderW, renderH, trackedCx, trackedCy);
+            trackedCx = trackedCx * 0.72 + tracked.cx * 0.28;
+            trackedCy = trackedCy * 0.72 + tracked.cy * 0.28;
+            rigs[0].cx = trackedCx;
+            rigs[0].cy = trackedCy;
           }
+
           const env = smoothEnv[f] || { mouthOpen: 0, mouthSpread: 0 };
-          const outFrame = applyLocalizedSmoothMouthRGBA(frameSlice, renderW, renderH, mouthRig, env);
+          const outFrame = applyLocalizedSmoothMouthRGBA(frameSlice, renderW, renderH, rigs, env, 0, 0);
+
           if (!ff.stdin.write(outFrame)) {
-            await new Promise(r => ff.stdin.once('drain', r));
+            await new Promise((r) => ff.stdin.once("drain", r));
           }
         }
         ff.stdin.end();
@@ -434,62 +617,65 @@ export async function renderLipSyncSceneClip({
     return outputClipPath;
   }
 
-  // Full-scene integrated 3D photograph: oversized canvas for gentle cinema camera motion + localized smooth mouth Lip-Sync (0% background distortion)
-  const padX = 36;
-  const padY = 36;
-  const canvasW = renderW + padX;
-  const canvasH = renderH + padY;
-
-  const { data: srcCanvasRaw } = await sharp(backgroundPath)
-    .resize(canvasW, canvasH, { fit: 'cover', position: 'center' })
+  // Photorealistic full-scene image source: detect exact mouth & eyes, apply smooth mouth Lip-Sync + natural eye blink + subtle chest breathing
+  const baseFrame = await sharp(backgroundPath)
+    .resize(renderW, renderH, { fit: "cover", position: "center" })
     .ensureAlpha()
     .raw()
-    .toBuffer({ resolveWithObject: true });
+    .toBuffer();
 
-  const mouthRig = detectMouthInSceneRGBA(srcCanvasRaw, canvasW, canvasH, 0.50, isVertical ? 0.46 : 0.45);
-  const panDir = sceneIndex % 2 === 0 ? 1 : -1;
+  const rigs = detectMouthInSceneRGBA(baseFrame, renderW, renderH, character);
 
   await new Promise((resolve, reject) => {
-    const ff = spawn(ffmpegPath, [
-      '-y',
-      '-f', 'rawvideo',
-      '-pix_fmt', 'rgba',
-      '-s', `${renderW}x${renderH}`,
-      '-r', String(fps),
-      '-i', 'pipe:0',
-      '-vf', `scale=${width}:${height}:flags=lanczos`,
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '18',
-      '-pix_fmt', 'yuv420p',
-      outputClipPath
-    ], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const ff = spawn(
+      ffmpegPath,
+      [
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        `${renderW}x${renderH}`,
+        "-r",
+        String(fps),
+        "-i",
+        "pipe:0",
+        "-vf",
+        `scale=${width}:${height}:flags=lanczos`,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        outputClipPath
+      ],
+      { stdio: ["pipe", "ignore", "ignore"] }
+    );
 
-    ff.on('close', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`)));
-    ff.on('error', reject);
+    ff.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`FFmpeg lip-sync exited ${code}`))));
+    ff.on("error", reject);
 
     (async () => {
-      const cropBuf = Buffer.allocUnsafe(renderW * renderH * 4);
       for (let f = 0; f < totalFrames; f++) {
-        const t = f / fps;
-        const progress = f / Math.max(1, totalFrames - 1);
         const env = smoothEnv[f] || { mouthOpen: 0, mouthSpread: 0 };
+        const blinkAmount = computeNaturalBlinkAtFrame(f, fps, sceneIndex);
+        const breathPhase = Math.sin((f / fps) * Math.PI * 1.15);
+        const outFrame = applyLocalizedSmoothMouthRGBA(
+          baseFrame,
+          renderW,
+          renderH,
+          rigs,
+          env,
+          blinkAmount,
+          breathPhase
+        );
 
-        // Apply localized smooth mouth movement on the full canvas (0% background distortion!)
-        const frameWithMouth = applyLocalizedSmoothMouthRGBA(srcCanvasRaw, canvasW, canvasH, mouthRig, env);
-
-        // Smooth handheld cinema camera drift across the oversized canvas
-        const camX = Math.round((padX / 2) + panDir * (progress - 0.5) * padX * 0.78);
-        const camY = Math.round((padY / 2) + Math.sin(t * 0.85) * (padY * 0.35));
-
-        for (let y = 0; y < renderH; y++) {
-          const srcStart = ((y + camY) * canvasW + camX) * 4;
-          const dstStart = y * renderW * 4;
-          frameWithMouth.copy(cropBuf, dstStart, srcStart, srcStart + renderW * 4);
-        }
-
-        if (!ff.stdin.write(cropBuf)) {
-          await new Promise(r => ff.stdin.once('drain', r));
+        if (!ff.stdin.write(outFrame)) {
+          await new Promise((r) => ff.stdin.once("drain", r));
         }
       }
       ff.stdin.end();

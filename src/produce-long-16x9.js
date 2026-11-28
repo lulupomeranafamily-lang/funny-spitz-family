@@ -407,7 +407,7 @@ export async function produceLongEpisode16x9({ episodeData, episodeDir, lang }) 
       ? real3dClipPath
       : baseCleanPng;
 
-    const langLipSyncClip = path.join(workDir, `scene_${scene.id}_smoothmouth16x9_${lang}.mp4`);
+    const langLipSyncClip = path.join(workDir, `scene_${scene.id}_v7photoreal16x9_${lang}.mp4`);
     if (!fs.existsSync(langLipSyncClip) || fs.statSync(langLipSyncClip).size < 10000) {
       console.log(`   👄 [${lang.toUpperCase()}] Renderizando Lip-Sync Suave 30fps (0% distorção de fundo) sincronizado com a voz: Cena ${scene.id} (${scene.character})`);
       await renderLipSyncSceneClip({

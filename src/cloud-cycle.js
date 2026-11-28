@@ -144,54 +144,40 @@ Retorne APENAS um JSON válido seguindo exatamente este schema:
   throw new Error(`Erro na Gemini/Vertex API: ${lastErr}`);
 }
 
-const CHARACTER_FALLBACK_IMAGES = {
-  RAVEN: "episodes/ep03/images/01_Raven_Prato_Vazio_9x16.png",
-  LUNA: "episodes/ep03/images/02_Luna_Inocente_9x16.png",
-  THEO: "episodes/ep03/images/03_Theo_Brincando_9x16.png",
-  JONNY: "episodes/ep03/images/04_Jonny_Apontando_9x16.png",
-  VLAD: "episodes/ep03/images/05_Vlad_Dormindo_Migalhas_9x16.png",
-  FAMILIA: "episodes/ep03/images/06_Familia_Rindo_9x16.png",
-  NARRADOR: "episodes/ep03/images/00_Abertura_Casa_Azul_9x16.png"
+const PHOTOREAL_SCENE_BANK_9X16 = {
+  NARRADOR: ["assets/photoreal_scenes/9x16/house_exterior.jpg"],
+  RAVEN: [
+    "assets/photoreal_scenes/9x16/raven_kitchen.jpg",
+    "assets/photoreal_scenes/9x16/raven_christmas.jpg"
+  ],
+  VLAD: [
+    "assets/photoreal_scenes/9x16/vlad_livingroom.jpg",
+    "assets/photoreal_scenes/9x16/vlad_christmas.jpg"
+  ],
+  LUNA: [
+    "assets/photoreal_scenes/9x16/luna_livingroom.jpg",
+    "assets/photoreal_scenes/9x16/luna_christmas.jpg"
+  ],
+  THEO: [
+    "assets/photoreal_scenes/9x16/theo_livingroom.jpg",
+    "assets/photoreal_scenes/9x16/theo_christmas.jpg"
+  ],
+  JONNY: [
+    "assets/photoreal_scenes/9x16/jonny_livingroom.jpg",
+    "assets/photoreal_scenes/9x16/jonny_christmas.jpg"
+  ],
+  FAMILIA: ["assets/photoreal_scenes/9x16/family_vertical.jpg"]
 };
 
-/**
- * Gera imagem 9:16 (1080x1920) na nuvem sem custo (com retry automático e fallback seguro
- * para o banco de retratos oficiais dos personagens caso o servidor externo oscile).
- */
-async function generateCloudSceneImage({ prompt, character, outPath, seed }) {
-  const fullPrompt = `${prompt}, cozy warm home interior lighting, shallow depth of field, ultra detailed fluffy fur, photorealistic cinema quality, vertical 9:16 aspect ratio, no text, no watermark`;
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-    fullPrompt
-  )}?width=1080&height=1920&model=flux&nologo=true&seed=${seed}`;
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 35000);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        if (arrayBuf.byteLength > 10000) {
-          fs.writeFileSync(outPath, Buffer.from(arrayBuf));
-          return;
-        }
-      }
-    } catch (err) {
-      console.warn(`⚠️ Tentativa ${attempt} de imagem externa falhou (${err.message})`);
-    }
-  }
-
-  // Fallback para o retrato oficial 9:16 do personagem no repositório
-  const fallbackRel =
-    CHARACTER_FALLBACK_IMAGES[character] || CHARACTER_FALLBACK_IMAGES.FAMILIA;
-  const fallbackAbs = path.resolve(fallbackRel);
-  if (fs.existsSync(fallbackAbs)) {
-    console.log(`🐾 Usando retrato oficial consistente de ${character}`);
-    fs.copyFileSync(fallbackAbs, outPath);
+function assignPhotorealScene9x16({ character, charUsageCount, episodeNumber, outPath }) {
+  const pool = PHOTOREAL_SCENE_BANK_9X16[character] || PHOTOREAL_SCENE_BANK_9X16.FAMILIA;
+  const pickIdx = (episodeNumber + charUsageCount) % pool.length;
+  const chosenAbs = path.resolve(pool[pickIdx]);
+  if (fs.existsSync(chosenAbs)) {
+    fs.copyFileSync(chosenAbs, outPath);
     return;
   }
-  throw new Error(`Falha ao gerar imagem da cena para ${character}`);
+  throw new Error(`Cena fotorrealista 9:16 não encontrada: ${chosenAbs}`);
 }
 
 async function runDailyCloudCycle() {
@@ -236,35 +222,22 @@ async function runDailyCloudCycle() {
   );
   fs.writeFileSync(epJsonPath, JSON.stringify(episodeData, null, 2), "utf-8");
 
-  // Etapa 3: Gera imagens 9:16 100% inéditas para TODAS as cenas (00 até o final) via Cascata Multi-Provedor
-  for (const scene of episodeData.scenes) {
-    const imgOut = path.join(imagesDir, scene.imageFile);
-    if (!fs.existsSync(imgOut)) {
-      console.log(`🖼️ Gerando imagem 9:16 inédita da Cena ${scene.id} (${scene.character})...`);
-      const defaultPrompt =
-        scene.id === "00"
-          ? `3D Pixar Disney style exterior and entrance of a charming two-story blue family house with a lively scene for theme: "${episodeData.theme.en}"`
-          : scene.isFinale
-          ? `3D Pixar Disney style family of five fluffy Pomeranian dogs (black mom in floral dress, cream dad in striped shirt and bow tie, black girl in pink blouse, orange boy in rainbow glasses, cream boy in white shirt) celebrating together for: "${episodeData.theme.en}"`
-          : `${CHARACTERS[scene.character]?.visual || "cute fluffy Pomeranian dog"}, acting out: "${scene.text?.en || episodeData.theme.en}"`;
+  // Etapa 3: Atribui retratos fotorrealistas DSLR 9:16 com boca articulada para todas as cenas
+  const charCounter = {};
+  for (let idx = 0; idx < episodeData.scenes.length; idx++) {
+    const scene = episodeData.scenes[idx];
+    const isLast = idx === episodeData.scenes.length - 1;
+    const roleKey = idx === 0 ? "NARRADOR" : isLast ? "FAMILIA" : scene.character;
+    const usage = charCounter[roleKey] || 0;
+    charCounter[roleKey] = usage + 1;
 
-      try {
-        await generateUniqueSceneImage({
-          prompt: scene.imagePrompt || defaultPrompt,
-          aspectRatio: "9:16",
-          outPath: imgOut,
-          seed: nextEpNum * 1000 + Number(scene.id) * 53
-        });
-      } catch (err) {
-        console.warn(`⚠️ Contingência final de imagem na cena ${scene.id}: ${err.message}`);
-        await generateCloudSceneImage({
-          prompt: scene.imagePrompt || defaultPrompt,
-          character: scene.character,
-          outPath: imgOut,
-          seed: nextEpNum * 100 + Number(scene.id)
-        });
-      }
-    }
+    const imgOut = path.join(imagesDir, scene.imageFile);
+    assignPhotorealScene9x16({
+      character: roleKey,
+      charUsageCount: usage,
+      episodeNumber: nextEpNum,
+      outPath: imgOut
+    });
   }
 
   // Copia cena 01 ou 05 como base de thumbnail caso necessário
