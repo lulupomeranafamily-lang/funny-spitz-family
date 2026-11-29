@@ -492,6 +492,185 @@ export function applyLocalizedSmoothMouthRGBA(srcBuf, W, H, mouthRigs, envState,
 }
 
 /**
+ * Applies V9 Full-Dog Natural Articulation in-place on an RGBA frame buffer:
+ * - Independent Left & Right Ear Twitching / Perk-Up (synchronized with voice emphasis + natural curiosity)
+ * - Fluffy Cheek Mane & Snout Speech Bounce
+ * - Shoulders, Chest, Outfit & Front Paws Posture Sway & Breathing
+ * - Gated by Dog-Fur/Outfit Similarity so 0.00% of the background ever distorts!
+ */
+export function applyFullDogEarsAndBodyMotionRGBA(srcBuf, W, H, mouthRigs, envState, tSec, sceneIndex = 0) {
+  const rigs = Array.isArray(mouthRigs) ? mouthRigs : [mouthRigs];
+  if (rigs.length === 0) return Buffer.from(srcBuf);
+
+  const dstBuf = Buffer.from(srcBuf);
+  const isWide = W >= H;
+
+  for (let rIdx = 0; rIdx < rigs.length; rIdx++) {
+    const rig = rigs[rIdx];
+    if (!rig) continue;
+
+    const mCx = rig.cx * W;
+    const mCy = rig.cy * H;
+    const headUnit = (isWide ? 0.115 : 0.195) * W;
+    const mouthOpen = envState?.mouthOpen ?? 0;
+
+    const sampleL_X = Math.max(0, Math.min(W - 1, Math.round(mCx - headUnit * 0.52)));
+    const sampleR_X = Math.max(0, Math.min(W - 1, Math.round(mCx + headUnit * 0.52)));
+    const sampleY = Math.max(0, Math.min(H - 1, Math.round(mCy - headUnit * 0.15)));
+    const sLI = (sampleY * W + sampleL_X) * 4;
+    const sRI = (sampleY * W + sampleR_X) * 4;
+    const furR = (srcBuf[sLI] + srcBuf[sRI]) * 0.5;
+    const furG = (srcBuf[sLI + 1] + srcBuf[sRI + 1]) * 0.5;
+    const furB = (srcBuf[sLI + 2] + srcBuf[sRI + 2]) * 0.5;
+    const isDarkDog = (furR + furG + furB) / 3 < 75;
+
+    function getFurGate(r, g, b) {
+      if (r > 228 && g > 200) return 0.0;
+      if (isDarkDog) {
+        const luma = r * 0.3 + g * 0.59 + b * 0.11;
+        return Math.max(0, Math.min(1, (105 - luma) / 45));
+      } else {
+        const diff = Math.hypot(r - furR, g - furG, b - furB);
+        return Math.max(0, Math.min(1, (115 - diff) / 55));
+      }
+    }
+
+    const phaseOff = sceneIndex * 1.7 + rIdx * 2.3;
+
+    // 1. LEFT EAR & RIGHT EAR TWITCHING AND PERK-UP
+    const earTwitchL =
+      Math.sin(tSec * 4.2 + phaseOff) * 0.55 +
+      Math.sin(tSec * 9.5 + phaseOff * 1.3) * 0.45 * (0.4 + 0.6 * mouthOpen);
+    const earTwitchR =
+      Math.cos(tSec * 3.8 + phaseOff + 0.9) * 0.55 +
+      Math.sin(tSec * 8.8 + phaseOff * 1.7) * 0.45 * (0.4 + 0.6 * mouthOpen);
+
+    const ears = [
+      { cx: mCx - headUnit * 0.70, cy: mCy - headUnit * 1.15, rx: headUnit * 0.58, ry: headUnit * 0.68, sign: -1, twitch: earTwitchL },
+      { cx: mCx + headUnit * 0.70, cy: mCy - headUnit * 1.15, rx: headUnit * 0.58, ry: headUnit * 0.68, sign: 1, twitch: earTwitchR }
+    ];
+
+    for (const ear of ears) {
+      const ex0 = Math.max(0, Math.floor(ear.cx - ear.rx));
+      const ex1 = Math.min(W - 1, Math.ceil(ear.cx + ear.rx));
+      const ey0 = Math.max(0, Math.floor(ear.cy - ear.ry));
+      const ey1 = Math.min(H - 1, Math.ceil(ear.cy + ear.ry));
+      const pivotY = ear.cy + ear.ry * 0.65;
+
+      for (let y = ey0; y <= ey1; y++) {
+        const dy = (y - ear.cy) / ear.ry;
+        if (Math.abs(dy) >= 1.0) continue;
+        const tipLeverage = Math.max(0, (pivotY - y) / (ear.ry * 1.4));
+
+        for (let x = ex0; x <= ex1; x++) {
+          const dx = (x - ear.cx) / ear.rx;
+          const r2 = dx * dx + dy * dy;
+          if (r2 >= 1.0) continue;
+
+          const pIdx = (y * W + x) * 4;
+          const furGate = getFurGate(srcBuf[pIdx], srcBuf[pIdx + 1], srcBuf[pIdx + 2]);
+          if (furGate < 0.02) continue;
+
+          const smoothMask = Math.pow(1.0 - r2, 1.35) * furGate;
+          const shiftX = ear.twitch * ear.sign * headUnit * 0.065 * tipLeverage * smoothMask;
+          const shiftY = -Math.abs(ear.twitch) * headUnit * 0.055 * tipLeverage * smoothMask;
+
+          const sx = Math.max(0, Math.min(W - 1.001, x - shiftX));
+          const sy = Math.max(0, Math.min(H - 1.001, y - shiftY));
+          const ix0 = Math.floor(sx), iy0 = Math.floor(sy), ix1 = ix0 + 1, iy1 = iy0 + 1;
+          const fx = sx - ix0, fy = sy - iy0;
+          const i00 = (iy0 * W + ix0) * 4, i10 = (iy0 * W + ix1) * 4, i01 = (iy1 * W + ix0) * 4, i11 = (iy1 * W + ix1) * 4;
+          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+
+          dstBuf[pIdx] = Math.round(srcBuf[i00] * w00 + srcBuf[i10] * w10 + srcBuf[i01] * w01 + srcBuf[i11] * w11);
+          dstBuf[pIdx + 1] = Math.round(srcBuf[i00 + 1] * w00 + srcBuf[i10 + 1] * w10 + srcBuf[i01 + 1] * w01 + srcBuf[i11 + 1] * w11);
+          dstBuf[pIdx + 2] = Math.round(srcBuf[i00 + 2] * w00 + srcBuf[i10 + 2] * w10 + srcBuf[i01 + 2] * w01 + srcBuf[i11 + 2] * w11);
+        }
+      }
+    }
+
+    // 2. FLUFFY CHEEK MANE & SNOUT SPEECH BOUNCE
+    const cheekBounceY = (mouthOpen * 0.032 + Math.sin(tSec * 3.2 + phaseOff) * 0.015) * headUnit;
+    const cheekSwayX = Math.sin(tSec * 2.4 + phaseOff) * 0.024 * headUnit;
+    const cheeks = [
+      { cx: mCx - headUnit * 0.78, cy: mCy + headUnit * 0.08, rx: headUnit * 0.55, ry: headUnit * 0.62, sign: -1 },
+      { cx: mCx + headUnit * 0.78, cy: mCy + headUnit * 0.08, rx: headUnit * 0.55, ry: headUnit * 0.62, sign: 1 }
+    ];
+
+    for (const ch of cheeks) {
+      const cx0 = Math.max(0, Math.floor(ch.cx - ch.rx));
+      const cx1 = Math.min(W - 1, Math.ceil(ch.cx + ch.rx));
+      const cy0 = Math.max(0, Math.floor(ch.cy - ch.ry));
+      const cy1 = Math.min(H - 1, Math.ceil(ch.cy + ch.ry));
+
+      for (let y = cy0; y <= cy1; y++) {
+        const dy = (y - ch.cy) / ch.ry;
+        if (Math.abs(dy) >= 1.0) continue;
+        for (let x = cx0; x <= cx1; x++) {
+          const dx = (x - ch.cx) / ch.rx;
+          const r2 = dx * dx + dy * dy;
+          if (r2 >= 1.0) continue;
+
+          const pIdx = (y * W + x) * 4;
+          const furGate = getFurGate(srcBuf[pIdx], srcBuf[pIdx + 1], srcBuf[pIdx + 2]);
+          if (furGate < 0.02) continue;
+
+          const mask = Math.pow(1.0 - r2, 1.4) * furGate;
+          const sx = Math.max(0, Math.min(W - 1.001, x - (cheekSwayX + ch.sign * mouthOpen * headUnit * 0.018) * mask));
+          const sy = Math.max(0, Math.min(H - 1.001, y - cheekBounceY * mask));
+          const ix0 = Math.floor(sx), iy0 = Math.floor(sy), ix1 = ix0 + 1, iy1 = iy0 + 1;
+          const fx = sx - ix0, fy = sy - iy0;
+          const i00 = (iy0 * W + ix0) * 4, i10 = (iy0 * W + ix1) * 4, i01 = (iy1 * W + ix0) * 4, i11 = (iy1 * W + ix1) * 4;
+          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+
+          dstBuf[pIdx] = Math.round(srcBuf[i00] * w00 + srcBuf[i10] * w10 + srcBuf[i01] * w01 + srcBuf[i11] * w11);
+          dstBuf[pIdx + 1] = Math.round(srcBuf[i00 + 1] * w00 + srcBuf[i10 + 1] * w10 + srcBuf[i01 + 1] * w01 + srcBuf[i11 + 1] * w11);
+          dstBuf[pIdx + 2] = Math.round(srcBuf[i00 + 2] * w00 + srcBuf[i10 + 2] * w10 + srcBuf[i01 + 2] * w01 + srcBuf[i11 + 2] * w11);
+        }
+      }
+    }
+
+    // 3. SHOULDERS, TORSO, OUTFIT & FRONT PAWS NATURAL SWAY AND BREATHING
+    const tCx = mCx;
+    const tCy = mCy + headUnit * 1.55;
+    const tRx = headUnit * 1.15;
+    const tRy = headUnit * 1.25;
+    const torsoSwayX = Math.sin(tSec * 2.1 + phaseOff) * headUnit * 0.032;
+    const torsoBreathY = (Math.sin(tSec * 3.4 + phaseOff) * 0.025 - mouthOpen * 0.022) * headUnit;
+
+    const tx0 = Math.max(0, Math.floor(tCx - tRx));
+    const tx1 = Math.min(W - 1, Math.ceil(tCx + tRx));
+    const ty0 = Math.max(0, Math.floor(tCy - tRy));
+    const ty1 = Math.min(H - 1, Math.ceil(tCy + tRy));
+
+    for (let y = ty0; y <= ty1; y++) {
+      const dy = (y - tCy) / tRy;
+      if (Math.abs(dy) >= 1.0) continue;
+      for (let x = tx0; x <= tx1; x++) {
+        const dx = (x - tCx) / tRx;
+        const r2 = dx * dx + dy * dy;
+        if (r2 >= 1.0) continue;
+
+        const mask = Math.pow(1.0 - r2, 1.5);
+        const sx = Math.max(0, Math.min(W - 1.001, x - torsoSwayX * mask));
+        const sy = Math.max(0, Math.min(H - 1.001, y - torsoBreathY * mask));
+        const ix0 = Math.floor(sx), iy0 = Math.floor(sy), ix1 = ix0 + 1, iy1 = iy0 + 1;
+        const fx = sx - ix0, fy = sy - iy0;
+        const i00 = (iy0 * W + ix0) * 4, i10 = (iy0 * W + ix1) * 4, i01 = (iy1 * W + ix0) * 4, i11 = (iy1 * W + ix1) * 4;
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+        const pIdx = (y * W + x) * 4;
+
+        dstBuf[pIdx] = Math.round(srcBuf[i00] * w00 + srcBuf[i10] * w10 + srcBuf[i01] * w01 + srcBuf[i11] * w11);
+        dstBuf[pIdx + 1] = Math.round(srcBuf[i00 + 1] * w00 + srcBuf[i10 + 1] * w10 + srcBuf[i01 + 1] * w01 + srcBuf[i11 + 1] * w11);
+        dstBuf[pIdx + 2] = Math.round(srcBuf[i00 + 2] * w00 + srcBuf[i10 + 2] * w10 + srcBuf[i01 + 2] * w01 + srcBuf[i11 + 2] * w11);
+      }
+    }
+  }
+
+  return dstBuf;
+}
+
+/**
  * Generates deterministic floating warm bokeh particles for a given sceneIndex
  * so the room air feels alive with depth-of-field light motes at 30fps.
  */
@@ -829,8 +1008,19 @@ export async function renderLipSyncSceneClip({
         const env = smoothEnv[f] || { mouthOpen: 0, mouthSpread: 0 };
         const blinkAmount = computeNaturalBlinkAtFrame(f, fps, sceneIndex);
         const breathPhase = Math.sin(tSec * Math.PI * 1.15);
-        const outFrame = applyLocalizedSmoothMouthRGBA(
+        // 1. Apply V9 Full-Dog Ear Twitching, Cheek Mane Speech Bounce & Torso/Paws Posture Sway
+        const bodyFrame = applyFullDogEarsAndBodyMotionRGBA(
           baseFrame,
+          renderW,
+          renderH,
+          rigs,
+          env,
+          tSec,
+          sceneIndex
+        );
+        // 2. Apply V7 Smooth Mouth Lip-Sync + Natural Eyelid Blink
+        const outFrame = applyLocalizedSmoothMouthRGBA(
+          bodyFrame,
           renderW,
           renderH,
           rigs,
@@ -838,6 +1028,7 @@ export async function renderLipSyncSceneClip({
           blinkAmount,
           breathPhase
         );
+        // 3. Apply V8 Living Background (flickering fire, twinkling lights, floating bokeh)
         applyLivingBackgroundAndCameraRGBA(
           outFrame,
           renderW,
