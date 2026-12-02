@@ -46,6 +46,60 @@
       "url": "https://www.youtube.com/watch?v=1d_U5KVHioY",
       "publishAt": null,
       "status": "publicado"
+    },
+    "ep08_long": {
+      "videoId": "v0LC3O3Q74g",
+      "url": "https://www.youtube.com/watch?v=v0LC3O3Q74g",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep09_long": {
+      "videoId": "VM60X75bA-U",
+      "url": "https://www.youtube.com/watch?v=VM60X75bA-U",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep10": {
+      "videoId": "LJk_46jrPM0",
+      "url": "https://www.youtube.com/shorts/LJk_46jrPM0",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep10_long": {
+      "videoId": "ykefNEu7oVA",
+      "url": "https://www.youtube.com/watch?v=ykefNEu7oVA",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep11": {
+      "videoId": "wijDzrahc5w",
+      "url": "https://www.youtube.com/shorts/wijDzrahc5w",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep11_long": {
+      "videoId": "cuUomxlXH_k",
+      "url": "https://www.youtube.com/watch?v=cuUomxlXH_k",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep12": {
+      "videoId": "p0jMcYLq8NM",
+      "url": "https://www.youtube.com/shorts/p0jMcYLq8NM",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep12_long": {
+      "videoId": "N4RFzlNbYto",
+      "url": "https://www.youtube.com/watch?v=N4RFzlNbYto",
+      "publishAt": null,
+      "status": "publicado"
+    },
+    "ep13": {
+      "videoId": "Z_U6qEFXymg",
+      "url": "https://www.youtube.com/shorts/Z_U6qEFXymg",
+      "publishAt": null,
+      "status": "publicado"
     }
   },
   "removedFromPtChannel": []
