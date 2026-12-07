@@ -242,11 +242,33 @@ export async function uploadVideoToYouTube({
     }
   }
 
+  // Diretiva obrigatória: inclui automaticamente todo novo vídeo na playlist oficial do canal
+  const isEnglish = String(defaultLanguage).toLowerCase().startsWith("en");
+  const defaultPlaylistId = isEnglish ? "PLfFHRZoa6asQ" : "PLUeBNfCUb_jM";
+  try {
+    await youtube.playlistItems.insert({
+      part: ["snippet"],
+      requestBody: {
+        snippet: {
+          playlistId: defaultPlaylistId,
+          resourceId: {
+            kind: "youtube#video",
+            videoId
+          }
+        }
+      }
+    });
+    console.log(`📂 Vídeo ${videoId} adicionado automaticamente à playlist oficial (${defaultPlaylistId})!`);
+  } catch (plErr) {
+    console.warn(`⚠️ Aviso ao adicionar ${videoId} à playlist ${defaultPlaylistId}: ${plErr.message}`);
+  }
+
   return {
     videoId,
     url: videoUrl,
     publishAt: validPublishAt,
-    status: validPublishAt ? "agendado" : "publicado"
+    status: validPublishAt ? "agendado" : "publicado",
+    playlistId: defaultPlaylistId
   };
 }
 
