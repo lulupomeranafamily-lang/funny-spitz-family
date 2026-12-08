@@ -29,24 +29,31 @@ if not _torch_check.cuda.is_available():
     print("🔧 Reinstalando PyTorch com CUDA...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--force-reinstall", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu124"], check=True)
 
-# 1. Autenticação no Google Cloud (Colab)
+# 1. Autenticação no Google Cloud (Colab Secrets GCP_SA_KEY — 100% automático, sem upload e sem popup!)
 BUCKET_NAME = "vinny_dark_channel-video-factory"
-from google.colab import drive, files
+creds_dict = None
 try:
-    drive.mount("/content/drive")
-except Exception as _dm_err:
-    print("⚠️ Aviso ao montar Drive (seguindo via upload direto):", _dm_err)
-sa_candidates = [
-    "/content/drive/MyDrive/Funny Spitz Family/feisty-return-418113-ab24e70468a6.json",
-    "/content/feisty-return-418113-ab24e70468a6.json"
-]
-sa_path = next((p for p in sa_candidates if os.path.exists(p)), None)
-if not sa_path:
-    print("Selecione o arquivo feisty-return-418113-ab24e70468a6.json (em C:\\\\Users\\\\vinic\\\\Downloads):")
-    up = files.upload()
-    sa_path = list(up.keys())[0]
-with open(sa_path, "r", encoding="utf-8") as _f:
-    creds_dict = json.load(_f)
+    from google.colab import userdata
+    _sa_secret = userdata.get("GCP_SA_KEY")
+    if _sa_secret:
+        creds_dict = json.loads(_sa_secret)
+        print("🔑 Autenticado automaticamente via Colab Secret GCP_SA_KEY!")
+except Exception as _sec_err:
+    print("ℹ️ Colab Secret GCP_SA_KEY indisponível, tentando arquivo local:", _sec_err)
+
+if creds_dict is None:
+    from google.colab import files
+    sa_candidates = [
+        "/content/feisty-return-418113-ab24e70468a6.json",
+        "/content/drive/MyDrive/Funny Spitz Family/feisty-return-418113-ab24e70468a6.json"
+    ]
+    sa_path = next((p for p in sa_candidates if os.path.exists(p)), None)
+    if not sa_path:
+        print("Selecione o arquivo feisty-return-418113-ab24e70468a6.json:")
+        up = files.upload()
+        sa_path = list(up.keys())[0]
+    with open(sa_path, "r", encoding="utf-8") as _f:
+        creds_dict = json.load(_f)
 
 credentials = service_account.Credentials.from_service_account_info(creds_dict)
 gcs_client = storage.Client(credentials=credentials, project=creds_dict["project_id"])
